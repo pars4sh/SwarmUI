@@ -1,21 +1,30 @@
-# C#
-bin/
-obj/
-.vs/
+// === Git / IDE ===
+
+.git/
 .vscode/
-*.user
+.vs/
+.idea/
 *.suo
-Properties/
+*.user
+*.swp
 
-# This project
-Output/
-Data/
-Models/
-tmp/
-dlbackend/
+// === Python ===
 
-# Python
-__pycache__/
+pycache/
+*.pyc
+*.pyo
 venv/
-*.pth
-*.safetensors
+.env
+
+// === SwarmUI Runtime Data ===
+
+// CRITICAL: These must be ignored to prevent "Permission Denied" errors during build
+
+// and to prevent copying gigabytes of models/images into the Docker image.
+
+users/
+Data/
+Output/
+Models/
+dlbackend/
+tmp/

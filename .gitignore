@@ -27,3 +27,6 @@ docker-compose.yml
 __pycache__/
 venv/
 *.pth
+.env
+Caddyfile
+*.txt
