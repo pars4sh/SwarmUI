@@ -5,6 +5,7 @@ import docker
 import asyncio
 import logging
 import hashlib
+import time
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.responses import StreamingResponse
@@ -26,6 +27,7 @@ HOST_GID = int(os.getenv("HOST_GID", "1000"))
 CONTAINER_MEM_LIMIT = os.getenv("CONTAINER_MEMORY_LIMIT", "32g")
 CONTAINER_SHM_SIZE = os.getenv("CONTAINER_SHM_SIZE", "16g")
 USE_SHARED_MODELS = os.getenv("USE_SHARED_MODELS", "true").lower() in ("true", "1", "yes")
+IDLE_TIMEOUT = 3600  # Stop container after 1 hour (3600s) of inactivity
 
 # ============================================
 # MANAGER SETUP
@@ -36,6 +38,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger("Manager")
 
 gpu_assignments = {}
+last_activity = {}
 
 def get_safe_username(email: str) -> str:
     """Generates a safe, unique identifier for the user based on email."""
@@ -63,6 +66,9 @@ def get_or_create_container(user_email: str):
     safe_user = get_safe_username(user_email)
     container_name = f"swarmui-user-{safe_user}"
 
+    # Update activity timestamp whenever we touch the container
+    last_activity[container_name] = time.time()
+
     try:
         container = client.containers.get(container_name)
         if container.status != "running":
@@ -77,31 +83,31 @@ def get_or_create_container(user_email: str):
 
     def get_vol_name(sub): return f"swarmui_{safe_user}_{sub}"
 
-    # Standard Volumes Only. Wrapper does the rest.
+    # Standard Volumes
     volumes = {
         get_vol_name("Data"): {"bind": "/SwarmUI/Data", "mode": "rw"},
         get_vol_name("Output"): {"bind": "/SwarmUI/Output", "mode": "rw"},
         get_vol_name("dlbackend"): {"bind": "/SwarmUI/dlbackend", "mode": "rw"},
+        # IMPORTANT: User always gets their own PRIVATE Models folder (RW)
+        get_vol_name("Models"): {"bind": "/SwarmUI/Models", "mode": "rw"}
     }
 
+    # Shared Models are mounted to a sidecar folder (Read-Only)
+    # The wrapper script will symlink these into the main Models folder
     if USE_SHARED_MODELS:
         models_host_path = f"{HOST_PROJECT_ROOT}/Models"
         os.makedirs(models_host_path, exist_ok=True)
-        volumes[models_host_path] = {"bind": "/SwarmUI/Models", "mode": "rw"}
-    else:
-        volumes[get_vol_name("Models")] = {"bind": "/SwarmUI/Models", "mode": "rw"}
+        volumes[models_host_path] = {"bind": "/SwarmUI/Data/SharedModels", "mode": "ro"}
 
     gpu_id = assign_gpu(container_name)
 
     try:
-        # Note: We must run in privileged mode or add CAP_SYS_ADMIN for 'mount --bind' to work inside
-        # the container. This is required for the uninstall fix.
+        # Note: CAP_SYS_ADMIN removed (wrapper now uses symlinks)
         client.containers.run(
             image=IMAGE_NAME,
             name=container_name,
             detach=True,
             network=NETWORK_NAME,
-            cap_add=["SYS_ADMIN"], # REQUIRED for mount --bind
             device_requests=[
                 docker.types.DeviceRequest(
                     device_ids=[str(gpu_id)], capabilities=[["gpu"]]
@@ -126,6 +132,68 @@ def get_or_create_container(user_email: str):
         logger.error(f"Failed to create container: {e}")
         gpu_assignments.pop(container_name, None)
         return None, str(e)
+
+# ============================================
+# BACKGROUND TASKS
+# ============================================
+
+async def cull_idle_containers():
+    """Periodically stops containers that haven't been used recently."""
+    logger.info(f"Idle culler started. Timeout: {IDLE_TIMEOUT}s")
+    while True:
+        await asyncio.sleep(60) # Check every minute
+        now = time.time()
+        to_remove = []
+        
+        for name, timestamp in list(last_activity.items()):
+            if now - timestamp > IDLE_TIMEOUT:
+                try:
+                    # Check if it's actually running before trying to stop
+                    try:
+                        container = client.containers.get(name)
+                        if container.status == "running":
+                            logger.info(f"Culling idle container: {name}")
+                            container.stop()
+                    except docker.errors.NotFound:
+                        pass # Already gone
+
+                    # Release GPU assignment
+                    if name in gpu_assignments:
+                        del gpu_assignments[name]
+                    
+                    to_remove.append(name)
+                except Exception as e:
+                    logger.error(f"Failed to cull {name}: {e}")
+        
+        for name in to_remove:
+            del last_activity[name]
+
+def rebuild_state():
+    """Recover GPU assignments from running containers on startup."""
+    logger.info("Rebuilding state from Docker...")
+    try:
+        containers = client.containers.list(filters={"name": "swarmui-user-"})
+        for c in containers:
+            try:
+                # Recover GPU ID from Env vars
+                env = c.attrs['Config']['Env']
+                gpu_env = next((s for s in env if s.startswith("NVIDIA_VISIBLE_DEVICES=")), None)
+                
+                if gpu_env:
+                    gid = int(gpu_env.split("=")[1])
+                    gpu_assignments[c.name] = gid
+                    # Prevent immediate culling
+                    last_activity[c.name] = time.time()
+                    logger.info(f"Recovered {c.name} on GPU {gid}")
+            except Exception as e:
+                logger.warning(f"Could not recover state for {c.name}: {e}")
+    except Exception as e:
+        logger.error(f"Failed to rebuild state: {e}")
+
+@app.on_event("startup")
+async def startup_event():
+    rebuild_state()
+    asyncio.create_task(cull_idle_containers())
 
 # ============================================
 # PROXY LOGIC
@@ -174,7 +242,6 @@ async def proxy_request(request: Request, target: str):
         return JSONResponse({"error": "Container connection failed"}, 502)
 
 def loading_page(user: str, gpu_id: int):
-    """Simple HTML page shown while the container spins up."""
     return HTMLResponse(
         f"""<!DOCTYPE html>
 <html><head>
@@ -215,6 +282,10 @@ async def proxy(request: Request, path: str):
     )
 
     container_name, status_msg = get_or_create_container(user_email)
+    
+    # Update activity for culling logic
+    if container_name:
+        last_activity[container_name] = time.time()
 
     if not container_name:
         return HTMLResponse(f"<h1>Error</h1><p>{status_msg}</p>", 500)
@@ -242,6 +313,8 @@ async def ws_proxy(websocket: WebSocket, path: str):
         await websocket.close(code=1011)
         return
 
+    # Update activity
+    last_activity[container_name] = time.time()
     await websocket.accept()
 
     query = websocket.scope.get("query_string", b"").decode()
@@ -261,6 +334,7 @@ async def ws_proxy(websocket: WebSocket, path: str):
                 try:
                     while True:
                         msg = await websocket.receive()
+                        last_activity[container_name] = time.time() # Keep alive on activity
                         if "text" in msg: await backend_ws.send(msg["text"])
                         elif "bytes" in msg: await backend_ws.send(msg["bytes"])
                         elif msg["type"] == "websocket.disconnect": break
@@ -269,6 +343,7 @@ async def ws_proxy(websocket: WebSocket, path: str):
             async def forward_out():
                 try:
                     async for message in backend_ws:
+                        last_activity[container_name] = time.time() # Keep alive on activity
                         if isinstance(message, str): await websocket.send_text(message)
                         else: await websocket.send_bytes(message)
                 except: pass

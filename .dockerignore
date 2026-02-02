@@ -7,6 +7,7 @@
 *.suo
 *.user
 *.swp
+*.txt
 
 // === Python ===
 
