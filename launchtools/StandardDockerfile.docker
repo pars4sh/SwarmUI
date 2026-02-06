@@ -3,7 +3,6 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
 ARG UID=1000
 
 # Install python and dependencies
-# ADDED: rsync (required for persistent core sync)
 RUN apt update && apt install -y \
     git \
     wget \
@@ -21,26 +20,29 @@ RUN apt update && apt install -y \
     gosu \
     && rm -rf /var/lib/apt/lists/*
 
-# Create the user first
+# Create the user
 RUN useradd -u $UID -m -d /home/swarmui swarmui
 
 # Copy wrapper script
 COPY wrapper.sh /wrapper.sh
 RUN chmod +x /wrapper.sh
 
-# Copy swarm's files
-COPY . ./SwarmUI
-RUN chown -R swarmui:swarmui ./SwarmUI
+# Copy swarm's files to a CACHE directory (not the runtime dir)
+COPY . /swarmapp_cached
+RUN chown -R swarmui:swarmui /swarmapp_cached
+
+# Create the runtime mount point
+RUN mkdir -p /SwarmUI && chown -R swarmui:swarmui /SwarmUI
 
 # Git stupidproofing
 RUN git config --global --add safe.directory '*'
 
-# Cleanup artifacts
-RUN rm -rf ./SwarmUI/src/bin ./SwarmUI/src/obj ./SwarmUI/dlbackend ./SwarmUI/Output ./SwarmUI/Data
+# Cleanup artifacts in cache
+RUN rm -rf /swarmapp_cached/src/bin /swarmapp_cached/src/obj /swarmapp_cached/dlbackend /swarmapp_cached/Output /swarmapp_cached/Data
 
 EXPOSE 7801
 
-# Add Healthcheck (Check root page instead of API to avoid Method errors)
+# Add Healthcheck
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
   CMD curl -f http://localhost:7801/ || exit 1
 

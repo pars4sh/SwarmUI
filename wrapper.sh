@@ -3,8 +3,10 @@
 PUID=${PUID:-1000}
 PGID=${PGID:-1000}
 
-# Define the Persistent Running Directory
-CORE_DIR="/SwarmUI/Data/Core"
+# Define the Persistent Running Directory (Now the Root)
+CORE_DIR="/SwarmUI"
+# Define the Cache Directory (Where Dockerfile put the code)
+CACHE_DIR="/swarmapp_cached"
 LOG_MONITOR="$CORE_DIR/wrapper_monitor.log"
 
 echo "[Wrapper] Starting SwarmUI..."
@@ -12,11 +14,10 @@ echo "[Wrapper] Starting SwarmUI..."
 # =========================================================================
 # 1. CORE SYNC
 # =========================================================================
-echo "[Wrapper] Syncing application core..."
-mkdir -p "$CORE_DIR"
+echo "[Wrapper] Syncing application core from Cache to Root..."
 
 # Sync core files (Excluding user data)
-# We exclude 'dlbackend' to prevent deleting installed backends (ComfyUI)
+# FIXED: Removed exclusions for 'launchtools' and scripts so Swarm can find extension lists and install scripts.
 rsync -a --no-o --no-g --delete \
     --exclude "src/Extensions" \
     --exclude "Data" \
@@ -24,7 +25,20 @@ rsync -a --no-o --no-g --delete \
     --exclude "Models" \
     --exclude "dlbackend" \
     --exclude ".git" \
-    /SwarmUI/ "$CORE_DIR/"
+    --exclude ".github" \
+    --exclude ".vscode" \
+    --exclude "src/bin" \
+    --exclude "src/obj" \
+    --exclude "wrapper.sh" \
+    --exclude "wrapper_monitor.log" \
+    --exclude "Dockerfile" \
+    --exclude "docker-compose.yml" \
+    --exclude "Caddyfile" \
+    --exclude "requirements.txt" \
+    --exclude "env.txt" \
+    --exclude "*.md" \
+    --exclude "*.sln" \
+    "$CACHE_DIR/" "$CORE_DIR/"
 
 EXT_DIR="$CORE_DIR/src/Extensions"
 mkdir -p "$EXT_DIR"
@@ -32,7 +46,6 @@ mkdir -p "$EXT_DIR"
 # =========================================================================
 # 2. SOURCE CODE PATCHING
 # =========================================================================
-# Using explicit paths as confirmed by user structure
 
 # Patch 1: AdminAPI.cs (Fix "Invalid Argument" on Docker Bind Mounts)
 ADMIN_API_FILE="$CORE_DIR/src/WebAPI/AdminAPI.cs"
@@ -70,44 +83,24 @@ chmod -R 777 "$EXT_DIR"
 # =========================================================================
 # 4. DATA & CONFIG LINKING
 # =========================================================================
-if [ ! -L "$CORE_DIR/Models" ]; then ln -s /SwarmUI/Models "$CORE_DIR/Models"; fi
-if [ ! -L "$CORE_DIR/Output" ]; then ln -s /SwarmUI/Output "$CORE_DIR/Output"; fi
-
-mkdir -p "$CORE_DIR/Data" /SwarmUI/Data/Settings /SwarmUI/Data/Backends
-for d in Settings Backends; do
-    if [ ! -L "$CORE_DIR/Data/$d" ]; then
-        rm -rf "$CORE_DIR/Data/$d"
-        ln -s "/SwarmUI/Data/$d" "$CORE_DIR/Data/$d"
-    fi
-done
+# Ensure folders exist
+mkdir -p "$CORE_DIR/Data" "$CORE_DIR/Models" "$CORE_DIR/Output"
 
 # =========================================================================
-# 5. SHARED MODELS
-# =========================================================================
-SHARED_MODELS_DIR="/SwarmUI/Data/SharedModels"
-USER_MODELS_DIR="/SwarmUI/Models"
-if [ -d "$SHARED_MODELS_DIR" ]; then
-    echo "[Wrapper] Integrating Shared Models..."
-    find "$SHARED_MODELS_DIR" -mindepth 1 -maxdepth 1 -type d | while read dir; do
-        dirname=$(basename "$dir")
-        mkdir -p "$USER_MODELS_DIR/$dirname"
-        target_link="$USER_MODELS_DIR/$dirname/Shared"
-        if [ ! -L "$target_link" ]; then ln -s "$dir" "$target_link"; fi
-    done
-fi
-
-# =========================================================================
-# 6. PERMISSIONS & GIT
+# 5. PERMISSIONS & GIT
 # =========================================================================
 echo "[Wrapper] Fixing permissions..."
-chown -R $PUID:$PGID "$CORE_DIR"
-chown -R $PUID:$PGID /SwarmUI/Models /SwarmUI/Output /SwarmUI/Data/Settings /SwarmUI/Data/Backends
+# FIXED: Do not use recursive chown on root. Target specific writable folders.
+mkdir -p "$CORE_DIR/Data/Settings" "$CORE_DIR/Data/Backends"
+chown -R $PUID:$PGID "$CORE_DIR/src" "$CORE_DIR/Output" "$CORE_DIR/Models" "$CORE_DIR/Data/Settings" "$CORE_DIR/Data/Backends"
+# Non-recursive chown for Data to allow writing to the root of Data
+chown $PUID:$PGID "$CORE_DIR/Data" 2>/dev/null || true
 chmod -R 777 "$EXT_DIR"
 
 cd "$CORE_DIR"
 git config --global --add safe.directory '*'
 
-# Dummy Repo Setup - Fixes "fatal: ambiguous argument"
+# Dummy Repo Setup
 if ! git status > /dev/null 2>&1; then
     echo "[Wrapper] Creating dummy git metadata..."
     git config --global init.defaultBranch main
@@ -119,16 +112,17 @@ if ! git status > /dev/null 2>&1; then
     touch .git-dummy
     git add .git-dummy
     git commit -m "Dummy"
-    # Silence the HEAD..origin error by creating a fake remote ref
+    # FIXED: Create a local branch named 'origin' to satisfy 'git rev-list HEAD..origin' check
+    git branch -f origin HEAD
     git update-ref refs/remotes/origin/main HEAD
     chown -R $PUID:$PGID .git
 fi
 
 # =========================================================================
-# 7. RUN LOOP WITH WATCHDOG
+# 6. RUN LOOP WITH WATCHDOG
 # =========================================================================
 PROJECT_FILE=$(find "$CORE_DIR/src" -name "SwarmUI.csproj" | head -n 1)
-echo "[Wrapper] Launching from Persistent Core: $CORE_DIR"
+echo "[Wrapper] Launching from Persistent Root: $CORE_DIR"
 
 cleanup() {
     if [ -n "$PID" ]; then kill -TERM "$PID" 2>/dev/null; wait "$PID"; fi
@@ -161,16 +155,13 @@ while true; do
     PID=$!
 
     # --- WATCHDOG START ---
-    # Monitors the log file for the exit signal and kills the process if it hangs.
     (
         while kill -0 "$PID" 2>/dev/null; do
-            # Check if the "Process should end now" message appears in the log
             if grep -q "Process should end now" "$LOG_MONITOR"; then
-                echo "[Wrapper Watchdog] Shutdown signal detected in logs."
-                echo "[Wrapper Watchdog] Waiting 5 seconds for clean exit..."
+                echo "[Wrapper Watchdog] Shutdown signal detected. Waiting 5s..."
                 sleep 5
                 if kill -0 "$PID" 2>/dev/null; then
-                    echo "[Wrapper Watchdog] Process hung! Force killing PID $PID..."
+                    echo "[Wrapper Watchdog] Process hung. Killing PID $PID..."
                     kill -9 "$PID"
                 fi
                 break
