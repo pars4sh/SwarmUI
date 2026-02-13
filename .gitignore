@@ -18,6 +18,7 @@ Properties/
 tmp/
 /src/Extensions
 /dlbackend
+/swarmapp_shared_models
 *.debug
 custom-launch-docker.sh
 dotnet-install.sh

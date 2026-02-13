@@ -25,7 +25,12 @@ HOST_UID = int(os.getenv("HOST_UID", "1000"))
 HOST_GID = int(os.getenv("HOST_GID", "1000"))
 CONTAINER_MEM_LIMIT = os.getenv("CONTAINER_MEMORY_LIMIT", "32g")
 CONTAINER_SHM_SIZE = os.getenv("CONTAINER_SHM_SIZE", "16g")
-IDLE_TIMEOUT = 3600  # Stop container after 1 hour (3600s) of inactivity
+IDLE_TIMEOUT = 3600
+
+# Shared Storage Config
+SHARED_MODELS_DIR = "swarmapp_shared_models"
+SHARED_VOL_NAME = "swarmapp_shared_models_vol"
+SWARM_UPDATE_MODE = os.getenv("SWARM_UPDATE_MODE", "image")
 
 # ============================================
 # MANAGER SETUP
@@ -39,7 +44,6 @@ gpu_assignments = {}
 last_activity = {}
 
 def get_safe_username(email: str) -> str:
-    """Generates a safe, unique identifier for the user based on email."""
     if not email:
         return "anonymous"
     safe_email = re.sub(r"[^a-zA-Z0-9]", "-", email.lower())
@@ -47,7 +51,6 @@ def get_safe_username(email: str) -> str:
     return f"{safe_email}-{email_hash}"
 
 def assign_gpu(container_name: str) -> int:
-    """Simple load balancer for GPUs."""
     if container_name in gpu_assignments:
         return gpu_assignments[container_name]
     
@@ -59,12 +62,23 @@ def assign_gpu(container_name: str) -> int:
     gpu_assignments[container_name] = gpu_id
     return gpu_id
 
+def ensure_shared_storage():
+    internal_path = f"/SwarmUI_Root/{SHARED_MODELS_DIR}"
+    try:
+        if not os.path.exists(internal_path):
+            logger.info(f"Creating shared models directory at {internal_path}")
+            os.makedirs(internal_path, exist_ok=True)
+            os.chmod(internal_path, 0o777)
+        else:
+            current_mode = os.stat(internal_path).st_mode & 0o777
+            if current_mode != 0o777:
+                 os.chmod(internal_path, 0o777)
+    except Exception as e:
+        logger.warning(f"Could not ensure shared storage permissions: {e}")
+
 def get_or_create_container(user_email: str):
-    """Finds an existing container for the user or spawns a new one."""
     safe_user = get_safe_username(user_email)
     container_name = f"swarmui-user-{safe_user}"
-
-    # Update activity timestamp whenever we touch the container
     last_activity[container_name] = time.time()
 
     try:
@@ -80,11 +94,15 @@ def get_or_create_container(user_email: str):
         pass 
 
     def get_vol_name(sub): return f"swarmui_{safe_user}_{sub}"
+    
+    # We use Named Volumes now, but keep this for log consistency
+    ensure_shared_storage()
 
-    # Standard Volumes (Root)
-    # This mounts a single persistent volume for the user's entire SwarmUI instance.
     volumes = {
-        get_vol_name("Root"): {"bind": "/SwarmUI", "mode": "rw"}
+        # Private User Data
+        get_vol_name("Root"): {"bind": "/SwarmUI", "mode": "rw"},
+        # Shared Models (Named Volume)
+        SHARED_VOL_NAME: {"bind": "/SharedModels", "mode": "rw"}
     }
 
     gpu_id = assign_gpu(container_name)
@@ -106,6 +124,7 @@ def get_or_create_container(user_email: str):
                 "GPU_MEMORY_FRACTION": os.getenv("GPU_MEMORY_FRACTION", "0.9"),
                 "PUID": str(HOST_UID),
                 "PGID": str(HOST_GID),
+                "SWARM_UPDATE_MODE": SWARM_UPDATE_MODE,
             },
             volumes=volumes,
             mem_limit=CONTAINER_MEM_LIMIT,
@@ -119,18 +138,12 @@ def get_or_create_container(user_email: str):
         gpu_assignments.pop(container_name, None)
         return None, str(e)
 
-# ============================================
-# BACKGROUND TASKS
-# ============================================
-
 async def cull_idle_containers():
-    """Periodically stops containers that haven't been used recently."""
     logger.info(f"Idle culler started. Timeout: {IDLE_TIMEOUT}s")
     while True:
-        await asyncio.sleep(60) # Check every minute
+        await asyncio.sleep(60)
         now = time.time()
         to_remove = []
-        
         for name, timestamp in list(last_activity.items()):
             if now - timestamp > IDLE_TIMEOUT:
                 try:
@@ -153,7 +166,6 @@ async def cull_idle_containers():
             del last_activity[name]
 
 def rebuild_state():
-    """Recover GPU assignments from running containers on startup."""
     logger.info("Rebuilding state from Docker...")
     try:
         containers = client.containers.list(filters={"name": "swarmui-user-"})
@@ -175,14 +187,10 @@ def rebuild_state():
 @app.on_event("startup")
 async def startup_event():
     rebuild_state()
+    ensure_shared_storage()
     asyncio.create_task(cull_idle_containers())
 
-# ============================================
-# PROXY LOGIC
-# ============================================
-
 async def proxy_request(request: Request, target: str):
-    """Forwards HTTP requests from the Manager to the User Container."""
     url = f"http://{target}:7801{request.url.path}"
     if request.url.query:
         url += f"?{request.url.query}"
