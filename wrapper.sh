@@ -17,7 +17,7 @@ wlog() {
 wlog "Starting SwarmUI..."
 wlog "Update Mode: $SWARM_UPDATE_MODE"
 
-# 1. DEPENDENCY FIX (Numpy/ComfyUI)
+# 1. DEPENDENCY FIX
 if pip3 show numpy >/dev/null 2>&1; then
     NUMPY_VER=$(pip3 show numpy | grep Version | cut -d' ' -f2)
     if [[ "$NUMPY_VER" == 2.* ]]; then
@@ -34,18 +34,32 @@ if [ "$SWARM_UPDATE_MODE" = "git" ] && [ -f "$CORE_DIR/src/SwarmUI.csproj" ]; th
 else
     wlog "Syncing core from Cache..."
     rsync -a --no-o --no-g --delete \
-        --exclude "src/Extensions" --exclude "Data" --exclude "Output" --exclude "Models" --exclude "dlbackend" \
-        --exclude ".git" --exclude ".github" --exclude ".vscode" --exclude "src/bin" --exclude "src/obj" \
-        --exclude "wrapper.sh" --exclude "librarian.sh" --exclude "wrapper_monitor.log" \
-        --exclude "Dockerfile" --exclude "docker-compose.yml" --exclude "Caddyfile" \
-        --exclude "requirements.txt" --exclude "env.txt" --exclude "*.md" --exclude "*.sln" \
+        --exclude "src/Extensions" \
+        --exclude "Data" \
+        --exclude "Output" \
+        --exclude "Models" \
+        --exclude "dlbackend" \
+        --exclude ".git" \
+        --exclude ".github" \
+        --exclude ".vscode" \
+        --exclude "src/bin" \
+        --exclude "src/obj" \
+        --exclude "wrapper.sh" \
+        --exclude "wrapper_monitor.log" \
+        --exclude "Dockerfile" \
+        --exclude "docker-compose.yml" \
+        --exclude "Caddyfile" \
+        --exclude "requirements.txt" \
+        --exclude "env.txt" \
+        --exclude "*.md" \
+        --exclude "*.sln" \
         "$CACHE_DIR/" "$CORE_DIR/"
+
 fi
 
-# Ensure Directories Exist
 mkdir -p "$CORE_DIR/src/Extensions" "$CORE_DIR/dlbackend" "$CORE_DIR/Data/Settings" "$CORE_DIR/Data/Backends" "$CORE_DIR/Models" "$CORE_DIR/Output"
 
-# 3. GIT & PERMISSIONS
+# 4. GIT & PERMISSIONS
 cd "$CORE_DIR"
 git config --global --add safe.directory '*'
 git config --global core.fileMode false
@@ -83,8 +97,35 @@ else
     fi
 fi
 
-# 4. PHASE 1: SAFE RESTORE (Shared -> Local Only)
-# Runs synchronously before app start. Safe because it never moves local files.
+# 3. CRITICAL PATCH: Fix Extension Uninstall
+# We force this patch every time. It replaces the 'Move' command (which fails in Docker) with a direct 'Delete'.
+ADMIN_API="$CORE_DIR/src/WebAPI/AdminAPI.cs"
+if [ -f "$ADMIN_API" ]; then
+    wlog "Patching AdminAPI.cs to fix Docker Volume uninstallation bug..."
+    # Matches: Directory.Move(path, path + ".delete");
+    # Replaces with: Directory.Delete(path, true); return new JObject() { ["success"] = true };
+    sed -i 's/Directory\.Move(.*path \+ "\.delete");/Directory.Delete(path, true); return new JObject() { ["success"] = true };/' "$ADMIN_API"
+    sed -i 's/Directory.Move(path, path + ".delete");/Directory.Delete(path, true); return new JObject() { ["success"] = true };/' "$ADMIN_API"
+
+else
+    wlog "WARNING: AdminAPI.cs not found at $ADMIN_API - Cannot apply uninstall patch!"
+fi
+
+# =========================================================================
+# 3. MANUAL OVERRIDE (Backup Plan)
+# =========================================================================
+EXT_DIR="$CORE_DIR/src/Extensions"
+find "$EXT_DIR" -mindepth 2 -maxdepth 2 -name "REMOVE" | while read file; do
+    DIR_TO_KILL=$(dirname "$file")
+    echo "[Wrapper] MANUAL OVERRIDE: Deleting $DIR_TO_KILL"
+    rm -rf "$DIR_TO_KILL"
+done
+
+rm -rf "$EXT_DIR/.delete"
+mkdir -p "$EXT_DIR/.delete"
+chmod -R 777 "$EXT_DIR"
+
+# 5. LIBRARIAN RESTORE
 if [ -f "/librarian.sh" ]; then
     wlog "Librarian: Restoring shared models..."
     /librarian.sh restore
@@ -93,11 +134,11 @@ elif [ -f "./librarian.sh" ]; then
     ./librarian.sh restore
 fi
 
-# 5. FIX PERMISSIONS
+# 6. FIX PERMISSIONS
 chown -R $PUID:$PGID "$CORE_DIR/src" "$CORE_DIR/Output" "$CORE_DIR/Models" "$CORE_DIR/dlbackend" "$CORE_DIR/Data/Settings" "$CORE_DIR/Data/Backends"
 chown $PUID:$PGID "$CORE_DIR/Data" 2>/dev/null || true
 
-# 6. RUN LOOP & PHASE 2
+# 7. RUN LOOP
 PROJECT_FILE=$(find "$CORE_DIR/src" -name "SwarmUI.csproj" | head -n 1)
 
 cleanup() {
@@ -110,7 +151,7 @@ trap cleanup SIGTERM SIGINT
 
 while true; do
     wlog "Building SwarmUI..."
-    # Build to live_release - this is where extension .csproj files expect the SwarmUI assembly
+    # Explicit output path to ensure extensions find the reference assembly
     gosu $PUID:$PGID dotnet build "$PROJECT_FILE" -c Release -o "$CORE_DIR/src/bin/live_release"
     
     DLL_PATH="$CORE_DIR/src/bin/live_release/SwarmUI.dll"
@@ -120,7 +161,7 @@ while true; do
         continue
     fi
     
-    # Compat symlink for anything referencing the other path
+    # Symlink for compat
     if [ ! -e "$CORE_DIR/src/bin/Release/net8.0" ]; then
         mkdir -p "$CORE_DIR/src/bin/Release"
         ln -sf "$CORE_DIR/src/bin/live_release" "$CORE_DIR/src/bin/Release/net8.0"
@@ -130,12 +171,9 @@ while true; do
     : > "$LOG_MONITOR"
     chown $PUID:$PGID "$LOG_MONITOR"
     
-    # Start SwarmUI
     gosu $PUID:$PGID dotnet "$DLL_PATH" --launch_mode none --host 0.0.0.0 --port 7801 --no_git_update < /dev/null > >(tee -a "$LOG_MONITOR") 2>&1 &
     PID=$!
 
-    # 7. PHASE 2: ACTIVE WATCH (Promote + Sync)
-    # Starts in background after app launch to handle new downloads
     if [ -f "/librarian.sh" ]; then
         wlog "Librarian: Starting active watch..."
         /librarian.sh watch &

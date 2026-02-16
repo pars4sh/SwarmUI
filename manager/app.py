@@ -96,7 +96,6 @@ def get_or_create_container(user_email: str):
 
     def get_vol_name(sub): return f"swarmui_{safe_user}_{sub}"
     
-    # We use Named Volumes now, but keep this for log consistency
     ensure_shared_storage()
 
     volumes = {
@@ -122,13 +121,15 @@ def get_or_create_container(user_email: str):
             extra_hosts={"host.docker.internal": "host-gateway"},
             environment={
                 "NVIDIA_VISIBLE_DEVICES": str(gpu_id),
-                "GPU_MEMORY_FRACTION": os.getenv("GPU_MEMORY_FRACTION", "0.9"),
+                "GPU_MEMORY_FRACTION": os.getenv("GPU_MEMORY_FRACTION", "0.4"),
                 "PUID": str(HOST_UID),
                 "PGID": str(HOST_GID),
                 "SWARM_UPDATE_MODE": SWARM_UPDATE_MODE,
             },
             volumes=volumes,
             mem_limit=CONTAINER_MEM_LIMIT,
+            cpu_period=100000,
+            cpu_quota=200000,
             shm_size=CONTAINER_SHM_SIZE,
             restart_policy={"Name": "unless-stopped"},
         )
