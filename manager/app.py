@@ -29,7 +29,8 @@ IDLE_TIMEOUT = 3600
 
 # Shared Storage Config
 SHARED_MODELS_DIR = "swarmapp_shared_models"
-SHARED_VOL_NAME = "swarmapp_shared_models_vol"
+# Use host bind mount path so pre-downloaded models are immediately available
+SHARED_MODELS_HOST_PATH = f"{HOST_PROJECT_ROOT}/{SHARED_MODELS_DIR}"
 SWARM_UPDATE_MODE = os.getenv("SWARM_UPDATE_MODE", "image")
 
 # ============================================
@@ -101,8 +102,8 @@ def get_or_create_container(user_email: str):
     volumes = {
         # Private User Data
         get_vol_name("Root"): {"bind": "/SwarmUI", "mode": "rw"},
-        # Shared Models (Named Volume)
-        SHARED_VOL_NAME: {"bind": "/SharedModels", "mode": "rw"}
+        # Shared Models (Host bind mount - RW so librarian can promote)
+        SHARED_MODELS_HOST_PATH: {"bind": "/SharedModels", "mode": "rw"}
     }
 
     gpu_id = assign_gpu(container_name)

@@ -54,6 +54,7 @@ if [ "$SWARM_UPDATE_MODE" = "git" ]; then
     if [ ! -d ".git" ] || [ -f ".git-dummy" ]; then
         wlog "Initializing REAL Git..."
         rm -rf .git .git-dummy
+        git config --global init.defaultBranch master
         git init
         git remote add origin https://github.com/mcmonkeyprojects/SwarmUI.git
         git fetch origin
@@ -109,13 +110,20 @@ trap cleanup SIGTERM SIGINT
 
 while true; do
     wlog "Building SwarmUI..."
-    gosu $PUID:$PGID dotnet build "$PROJECT_FILE" -c Release -o "$CORE_DIR/src/bin/Release/net8.0"
+    # Build to live_release - this is where extension .csproj files expect the SwarmUI assembly
+    gosu $PUID:$PGID dotnet build "$PROJECT_FILE" -c Release -o "$CORE_DIR/src/bin/live_release"
     
-    DLL_PATH="$CORE_DIR/src/bin/Release/net8.0/SwarmUI.dll"
+    DLL_PATH="$CORE_DIR/src/bin/live_release/SwarmUI.dll"
     if [ ! -f "$DLL_PATH" ]; then
         echo "CRITICAL ERROR: Build failed. Retrying..."
         sleep 10
         continue
+    fi
+    
+    # Compat symlink for anything referencing the other path
+    if [ ! -e "$CORE_DIR/src/bin/Release/net8.0" ]; then
+        mkdir -p "$CORE_DIR/src/bin/Release"
+        ln -sf "$CORE_DIR/src/bin/live_release" "$CORE_DIR/src/bin/Release/net8.0"
     fi
 
     wlog "Launching SwarmUI Core..."
