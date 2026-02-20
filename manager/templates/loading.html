@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Starting Workspace...</title>
+    <!-- Link to our separate CSS file -->
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="box">
+        <h3>Starting Workspace</h3>
+        <!-- Jinja2 will automatically replace these {{ variables }} -->
+        <p>User: {{ user }}</p>
+        <div class="spinner"></div>
+        <p>GPU {{ gpu_id }} assigned.</p>
+        <p><small>Please wait while the server initializes...</small></p>
+    </div>
+
+    <!-- Link to our separate JS file -->
+    <script src="/static/script.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "NETWORK_NAME": "swarmui_internal",
+  "IMAGE_NAME": "swarmui_worker_image:latest",
+  "GPU_COUNT": 1,
+  "HOST_UID": 1000,
+  "HOST_GID": 1000,
+  "CONTAINER_MEMORY_LIMIT": "32g",
+  "CONTAINER_SHM_SIZE": "16g",
+  "IDLE_TIMEOUT": 3600,
+  "SHARED_MODELS_DIR": "swarmapp_shared_models",
+  "SWARM_UPDATE_MODE": "git",
+  "ALLOWED_DOMAINS": ["uni-rostock.de"]
+}

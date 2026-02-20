@@ -54,7 +54,6 @@ else
         --exclude "*.md" \
         --exclude "*.sln" \
         "$CACHE_DIR/" "$CORE_DIR/"
-
 fi
 
 mkdir -p "$CORE_DIR/src/Extensions" "$CORE_DIR/dlbackend" "$CORE_DIR/Data/Settings" "$CORE_DIR/Data/Backends" "$CORE_DIR/Models" "$CORE_DIR/Output"
@@ -98,15 +97,10 @@ else
 fi
 
 # 3. CRITICAL PATCH: Fix Extension Uninstall
-# We force this patch every time. It replaces the 'Move' command (which fails in Docker) with a direct 'Delete'.
 ADMIN_API="$CORE_DIR/src/WebAPI/AdminAPI.cs"
 if [ -f "$ADMIN_API" ]; then
     wlog "Patching AdminAPI.cs to fix Docker Volume uninstallation bug..."
-    # Matches: Directory.Move(path, path + ".delete");
-    # Replaces with: Directory.Delete(path, true); return new JObject() { ["success"] = true };
-    sed -i 's/Directory\.Move(.*path \+ "\.delete");/Directory.Delete(path, true); return new JObject() { ["success"] = true };/' "$ADMIN_API"
     sed -i 's/Directory.Move(path, path + ".delete");/Directory.Delete(path, true); return new JObject() { ["success"] = true };/' "$ADMIN_API"
-
 else
     wlog "WARNING: AdminAPI.cs not found at $ADMIN_API - Cannot apply uninstall patch!"
 fi
@@ -151,7 +145,6 @@ trap cleanup SIGTERM SIGINT
 
 while true; do
     wlog "Building SwarmUI..."
-    # Explicit output path to ensure extensions find the reference assembly
     gosu $PUID:$PGID dotnet build "$PROJECT_FILE" -c Release -o "$CORE_DIR/src/bin/live_release"
     
     DLL_PATH="$CORE_DIR/src/bin/live_release/SwarmUI.dll"

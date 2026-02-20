@@ -33,9 +33,6 @@ repair_corruption() {
 # =========================================================================
 # HIDDEN MODELS (Per-User Delete Tracking)
 # =========================================================================
-# Stored in each user's private Data volume. When a user deletes a shared
-# model symlink, we record it here so the librarian won't re-link it.
-# Format: one entry per line as "category/relative_path"
 
 init_hidden() {
     if [ ! -f "$HIDDEN_FILE" ]; then
@@ -57,7 +54,6 @@ hide_model() {
     fi
 }
 
-# Track that a symlink is confirmed present
 mark_known() {
     local entry="$1/$2"
     if ! grep -qFx "$entry" "$KNOWN_LINKS_FILE" 2>/dev/null; then
@@ -70,9 +66,6 @@ is_known() {
     grep -qFx "$entry" "$KNOWN_LINKS_FILE" 2>/dev/null
 }
 
-# Only marks a model as hidden if we previously confirmed the symlink
-# existed (tracked in KNOWN_LINKS_FILE). Prevents false positives on
-# first boot or after restarts.
 detect_deletions() {
     local cat=$1
     local local_dir="$CORE_DIR/Models/$cat"
@@ -85,10 +78,8 @@ detect_deletions() {
         link_target="$local_dir/$rel_path"
 
         if [ -e "$link_target" ] || [ -L "$link_target" ]; then
-            # Symlink exists — register as known
             mark_known "$cat" "$rel_path"
         else
-            # Symlink gone. Only mark hidden if we KNOW it was linked before
             if is_known "$cat" "$rel_path" && ! is_hidden "$cat" "$rel_path"; then
                 hide_model "$cat" "$rel_path"
             fi
@@ -112,7 +103,8 @@ promote_local_files() {
         if fuser -s "$local_file" 2>/dev/null; then continue; fi
 
         s1=$(stat -c%s "$local_file")
-        sleep 10
+        # 30 Second delay to support large/stalling downloads
+        sleep 30
         s2=$(stat -c%s "$local_file")
 
         if [ "$s1" != "$s2" ]; then continue; fi
@@ -137,7 +129,6 @@ promote_local_files() {
             elif [ "$local_size" -eq "$shared_size" ]; then
                 rm -f "$local_file"
                 ln -sf "$final_dest" "$local_file"
-                # If user re-downloads a previously hidden model, unhide it
                 local entry="$cat/$rel_path"
                 if grep -qFx "$entry" "$HIDDEN_FILE" 2>/dev/null; then
                     sed -i "\|^${entry}$|d" "$HIDDEN_FILE"
@@ -176,7 +167,6 @@ sync_shared_files() {
         link_target="$local_dir/$rel_path"
         link_target_dir=$(dirname "$link_target")
 
-        # SKIP if user has hidden this model
         if is_hidden "$cat" "$rel_path"; then
             continue
         fi
@@ -187,7 +177,6 @@ sync_shared_files() {
             ln -sf "$shared_file" "$link_target"
         fi
 
-        # Track as known for deletion detection
         if [ -e "$link_target" ] || [ -L "$link_target" ]; then
             mark_known "$cat" "$rel_path"
         fi
@@ -210,7 +199,6 @@ for cat in "${CATEGORIES[@]}"; do
 done
 
 # --- MODES ---
-
 if [ "$1" == "restore" ]; then
     log "Mode: RESTORE (Syncing Shared->Local only)..."
     repair_corruption
@@ -225,9 +213,6 @@ if [ "$1" == "watch" ]; then
     log "Mode: WATCH (Full Sync)..."
     LAST_DISK_WARN=0
 
-    # Build initial known-links baseline from current state.
-    # Only models with symlinks RIGHT NOW get marked as known.
-    # This prevents false-positive deletions on first watch cycle.
     : > "$KNOWN_LINKS_FILE"
     for cat in "${CATEGORIES[@]}"; do
         local_dir="$CORE_DIR/Models/$cat"
