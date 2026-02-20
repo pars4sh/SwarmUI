@@ -192,6 +192,74 @@ async def startup_event():
     ensure_shared_storage()
     asyncio.create_task(cull_idle_containers())
 
+# ============================================
+# ADMIN UPDATE ROUTES
+# ============================================
+
+@app.api_route("/manager/recreate_containers", methods=["POST", "GET"])
+async def recreate_containers(request: Request):
+    """
+    For IMAGE update mode: Drops all user containers (keeps volumes).
+    When users refresh, they get a fresh container matching the latest Docker image.
+    """
+    removed_count = 0
+    try:
+        containers = client.containers.list(all=True, filters={"name": "swarmui-user-"})
+        for c in containers:
+            try:
+                c.stop(timeout=10)
+                c.remove()
+                removed_count += 1
+                name = c.name
+                if name in gpu_assignments: del gpu_assignments[name]
+                if name in last_activity: del last_activity[name]
+            except Exception as e:
+                logger.warning(f"Failed to remove {c.name}: {e}")
+        
+        return JSONResponse({
+            "success": True, 
+            "message": f"Successfully removed {removed_count} user containers. Their personal Data/Models are safe on volumes. Updates will automatically apply on next connection."
+        })
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, 500)
+
+
+@app.api_route("/manager/git_pull_all", methods=["POST", "GET"])
+async def git_pull_all(request: Request):
+    """
+    For GIT update mode: Reaches into all active containers, pulls the latest master code,
+    and restarts their backend process seamlessly without destroying the container.
+    """
+    updated = 0
+    try:
+        containers = client.containers.list(filters={"name": "swarmui-user-"})
+        for c in containers:
+            try:
+                # Tell the container to pull latest master and set rebuild flag
+                c.exec_run("git pull", workdir="/SwarmUI")
+                c.exec_run("bash -c 'echo yes > src/bin/must_rebuild'", workdir="/SwarmUI")
+                
+                # Trigger the wrapper.sh watchdog to restart the process gracefully
+                c.exec_run("bash -c 'echo \"Process should end now\" >> /SwarmUI/wrapper_monitor.log'")
+                # Fallback kill command using killall since we installed psmisc in Dockerfile
+                c.exec_run("killall dotnet") 
+                
+                updated += 1
+            except Exception as e:
+                logger.warning(f"Failed to update {c.name}: {e}")
+        
+        return JSONResponse({
+            "success": True, 
+            "message": f"Sent 'git pull' and 'restart' signals to {updated} active containers."
+        })
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, 500)
+
+
+# ============================================
+# PROXY ROUTER
+# ============================================
+
 async def proxy_request(request: Request, target: str):
     url = f"http://{target}:7801{request.url.path}"
     if request.url.query:
