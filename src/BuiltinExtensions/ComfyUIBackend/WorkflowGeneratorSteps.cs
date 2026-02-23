@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using FreneticUtilities.FreneticExtensions;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Core;
+using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
@@ -208,6 +209,17 @@ public class WorkflowGeneratorSteps
                 });
                 g.LoadingModel = [patched, 0];
             }
+            if (g.UserInput.TryGet(ComfyUIBackendExtension.NormalizedAttentionGuidanceScale, out double nagScale) && nagScale > 0)
+            {
+                string patched = g.CreateNode("NAGuidance", new JObject()
+                {
+                    ["model"] = g.LoadingModel,
+                    ["nag_scale"] = nagScale,
+                    ["nag_alpha"] = g.UserInput.Get(ComfyUIBackendExtension.NormalizedAttentionGuidanceAlpha, 0.5),
+                    ["nag_tau"] = g.UserInput.Get(ComfyUIBackendExtension.NormalizedAttentionGuidanceTau, 1.5),
+                });
+                g.LoadingModel = [patched, 0];
+            }
         }, -7);
         AddModelGenStep(g =>
         {
@@ -373,7 +385,26 @@ public class WorkflowGeneratorSteps
         #region Base Image
         AddStep(g =>
         {
-            if (g.UserInput.TryGet(T2IParamTypes.InitImage, out Image img))
+            // TODO: if g.IsAudioModel(), InitAudio?
+            if (g.UserInput.TryGet(T2IParamTypes.VideoAudioInput, out AudioFile audioData))
+            {
+                string audioNode = g.CreateAudioLoadNode(audioData, "${videoaudioinput}");
+                g.FinalAudioOut = [audioNode, 0]; // TODO: Input not out?
+                string audioEncoded = g.CreateAudioVAEEncode(g.FinalAudioVae, g.FinalAudioOut);
+                string mask = g.CreateNode("SolidMask", new JObject()
+                {
+                    ["value"] = 0,
+                    ["width"] = 512,
+                    ["height"] = 512 // TODO: ?
+                });
+                string masked = g.CreateNode("SetLatentNoiseMask", new JObject()
+                {
+                    ["samples"] = NodePath(audioEncoded, 0),
+                    ["mask"] = NodePath(mask, 0)
+                });
+                g.FinalLatentAudio = [masked, 0];
+            }
+            if (!g.IsAudioModel() && g.UserInput.TryGet(T2IParamTypes.InitImage, out Image img))
             {
                 string maskImageNode = null;
                 if (g.UserInput.TryGet(T2IParamTypes.MaskImage, out Image mask))
@@ -1457,6 +1488,10 @@ public class WorkflowGeneratorSteps
                     PromptRegion.Part part = parts[i];
                     string[] segmentSections = part.DataText.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                     string segmentNode = null;
+                    if (segmentSections.Length == 0)
+                    {
+                        segmentSections = [""];
+                    }
                     foreach (string dataText in segmentSections)
                     {
                         string newSegmentNode = null;
@@ -1712,7 +1747,15 @@ public class WorkflowGeneratorSteps
                 }
                 if (nodeId is not null)
                 {
-                    g.CreateImageSaveNode(g.FinalImageOut, nodeId);
+                    // TODO: use CreateSaveNode and NodeOutData
+                    if (g.IsAudioModel())
+                    {
+                        g.CreateAudioSaveNode(g.FinalAudioOut, nodeId);
+                    }
+                    else
+                    {
+                        g.CreateImageSaveNode(g.FinalImageOut, nodeId);
+                    }
                 }
             }
         }, 10);

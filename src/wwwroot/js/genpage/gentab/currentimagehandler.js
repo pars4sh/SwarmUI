@@ -895,22 +895,60 @@ function setCurrentImage(src, metadata = '', batchId = '', previewGrow = false, 
     let buttons = createDiv(null, 'current-image-buttons');
     let imagePathClean = getImageFullSrc(src);
     let buttonsChoice = getUserSetting('ButtonsUnderMainImages', '');
-    if (buttonsChoice == '')
-    {
+    if (buttonsChoice == '') {
         buttonsChoice = defaultButtonChoices;
     }
-    buttonsChoice = buttonsChoice.toLowerCase().replaceAll(' ', '').split(',');
+    let buttonDefs = {};
     let subButtons = [];
+    let buttonsChoiceOrdered = [];
+    function normalizeButtonKey(name) {
+        let normalized = (name || '').toLowerCase().replaceAll(' ', '');
+        if (normalized == 'starred') {
+            normalized = 'star';
+        }
+        return normalized;
+    }
     function includeButton(name, action, extraClass = '', title = '') {
-        let checkName = name.toLowerCase().replaceAll(' ', '');
-        if (checkName == 'starred') {
-            checkName = 'star';
+        buttonDefs[normalizeButtonKey(name)] = { name, action, extraClass, title };
+    }
+    function includeLinkButton(name, href, isDownload = false, title = '') {
+        buttonDefs[normalizeButtonKey(name)] = { name, href, is_download: isDownload, title: title };
+    }
+    function renderButtonsFromDefs() {
+        for (let key of buttonsChoiceOrdered) {
+            let def = buttonDefs[key];
+            if (def) {
+                delete buttonDefs[key];
+                if (def.href) {
+                    let link = document.createElement('a');
+                    link.className = `basic-button${def.extraClass || ''}`;
+                    link.innerHTML = def.name;
+                    link.title = def.title || '';
+                    link.href = def.href;
+                    if (def.is_download) {
+                        link.download = '';
+                    }
+                    buttons.appendChild(link);
+                }
+                else {
+                    quickAppendButton(buttons, def.name, (e, button) => def.action(button), def.extraClass, def.title);
+                }
+            }
         }
-        if (buttonsChoice.includes(checkName)) {
-            quickAppendButton(buttons, name, (e, button) => action(button), extraClass, title);
+        for (let def of Object.values(buttonDefs)) {
+            if (def.href) {
+                subButtons.push({ key: def.name, href: def.href, is_download: def.is_download, title: def.title });
+            }
+            else {
+                subButtons.push({ key: def.name, action: def.action, title: def.title });
+            }
         }
-        else {
-            subButtons.push({ key: name, action: action, title: title });
+    }
+    let rawButtonsChoice = buttonsChoice.toLowerCase().split(',');
+    for (let name of rawButtonsChoice) {
+        let key = normalizeButtonKey(name);
+        if (key) {
+            buttonsChoiceOrdered.push(key);
         }
     }
     let isDataImage = src.startsWith('data:');
@@ -1073,12 +1111,13 @@ function setCurrentImage(src, metadata = '', batchId = '', previewGrow = false, 
             continue;
         }
         if (added.href) {
-            subButtons.push({ key: added.label, href: added.href, is_download: added.is_download, title: added.title });
+            includeLinkButton(added.label, added.href, added.is_download, added.title);
         }
         else {
             includeButton(added.label, added.onclick, '', added.title);
         }
     }
+    renderButtonsFromDefs();
     quickAppendButton(buttons, 'More &#x2B9F;', (e, button) => {
         let rect = button.getBoundingClientRect();
         new AdvancedPopover('image_more_popover', subButtons, false, rect.x, rect.y + button.offsetHeight + 6, document.body, null);
@@ -1148,6 +1187,9 @@ function appendImage(container, imageSrc, batchId, textPreview, metadata = '', t
     container.dataset.numImages = parseInt(container.dataset.numImages ?? 0) + 1;
     let div = createDiv(null, `image-block image-block-${type} image-batch-${batchId == "folder" ? "folder" : (container.dataset.numImages % 2 ? "1" : "0")}`);
     div.dataset.batch_id = batchId;
+    if (batchId.includes('_')) {
+        div.dataset.request_id = batchId.split('_')[0];
+    }
     div.dataset.preview_text = textPreview;
     if (imageSrc.startsWith('DOPLACEHOLDER:')) {
         let model = imageSrc.substring('DOPLACEHOLDER:'.length);
@@ -1213,6 +1255,18 @@ function gotImageResult(image, metadata, batchId) {
     let src = image;
     let fname = src && src.includes('/') ? src.substring(src.lastIndexOf('/') + 1) : src;
     let batch_div = appendImage(getPreferredBatchContainer(batchId), src, batchId, fname, metadata, 'batch');
+    if (batch_div.dataset.request_id) {
+        let insertAfter = null;
+        for (let c of batch_div.parentElement.children) {
+            if (c.dataset.is_generating == 'true' && c.dataset.request_id == batch_div.dataset.request_id && c.dataset.batch_id != batch_div.dataset.batch_id) {
+                insertAfter = c;
+                break;
+            }
+        }
+        if (insertAfter) {
+            batch_div.parentElement.insertBefore(batch_div, insertAfter.nextSibling);
+        }
+    }
     batch_div.addEventListener('click', () => clickImageInBatch(batch_div));
     batch_div.addEventListener('contextmenu', (e) => rightClickImageInBatch(e, batch_div));
     if (!currentImageHelper.getCurrentImage() || autoLoadImagesElem.checked) {
@@ -1230,6 +1284,7 @@ function gotImagePreview(image, metadata, batchId) {
     let fname = src && src.includes('/') ? src.substring(src.lastIndexOf('/') + 1) : src;
     let batch_div = appendImage(getPreferredBatchContainer(batchId), src, batchId, fname, metadata, 'batch', true);
     batch_div.querySelector('img').dataset.previewGrow = 'true';
+    batch_div.dataset.is_generating = 'true';
     batch_div.addEventListener('click', () => clickImageInBatch(batch_div));
     batch_div.addEventListener('contextmenu', (e) => rightClickImageInBatch(e, batch_div));
     if (showLoadSpinnersElem.checked) {
