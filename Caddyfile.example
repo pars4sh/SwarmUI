@@ -1,0 +1,20 @@
+<your-domain.com> {
+    tls {
+        # If using standard Let's Encrypt, you can often replace this entire 'issuer acme' 
+        # block with just your email address (e.g., tls your-email@example.com).
+        # If using a custom CA (like HARICA or Sectigo), fill in the details below:
+        issuer acme {
+            dir <YOUR_ACME_DIRECTORY_URL>
+            email <YOUR_EMAIL_ADDRESS>
+            eab <YOUR_EAB_KEY_ID> <YOUR_EAB_MAC_KEY>
+        }
+    }
+
+    reverse_proxy oauth2-proxy:4180 {
+        transport http {
+            read_timeout 30m
+            write_timeout 30m
+        }
+        flush_interval -1
+    }
+}

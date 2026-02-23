@@ -91,6 +91,53 @@ detect_deletions() {
 # CORE FUNCTIONS
 # =========================================================================
 
+intercept_downloads() {
+    local cat=$1
+    local local_dir="$CORE_DIR/Models/$cat"
+    local shared_dir="$SHARED_MOUNT/$cat"
+
+    # Find local files (including temps) that are not symlinks
+    find "$local_dir" -type f -not -lname '*' 2>/dev/null | while read -r local_file; do
+        rel_path="${local_file#$local_dir/}"
+        # Strip common temporary extensions to find the true target name
+        clean_rel_path=$(echo "$rel_path" | sed -E 's/(\.tmp|\.download|\.part|\.crdownload)$//')
+        base_name=$(basename "$clean_rel_path")
+
+        # Look anywhere in the shared directory for this exact file name
+        shared_match=$(find "$shared_dir" -type f -name "$base_name" | head -n 1)
+
+        if [ -n "$shared_match" ] && [ -s "$shared_match" ]; then
+            # We found the file in a subfolder (or root) of the shared pool!
+            true_rel_path="${shared_match#$shared_dir/}"
+            local entry="$cat/$true_rel_path"
+            
+            if is_hidden "$cat" "$true_rel_path"; then
+                log "Intercepted redundant download for hidden model: $base_name."
+            else
+                log "Intercepted redundant download for existing model: $base_name."
+            fi
+            
+            # Instantly delete the local temp file to abort the redundant download
+            rm -f "$local_file"
+            
+            # Unhide the true model
+            sed -i "\|^${entry}$|d" "$HIDDEN_FILE"
+            
+            # Restore the symlink to the shared file in its true subfolder location
+            mkdir -p "$(dirname "$local_dir/$true_rel_path")"
+            ln -sf "$shared_match" "$local_dir/$true_rel_path"
+            mark_known "$cat" "$true_rel_path"
+
+            # If SwarmUI tried to download it to a different path (like root), link it there too to prevent confusion
+            if [ "$clean_rel_path" != "$true_rel_path" ]; then
+                mkdir -p "$(dirname "$local_dir/$clean_rel_path")"
+                ln -sf "$shared_match" "$local_dir/$clean_rel_path"
+                mark_known "$cat" "$clean_rel_path"
+            fi
+        fi
+    done
+}
+
 promote_local_files() {
     local cat=$1
     local local_dir="$CORE_DIR/Models/$cat"
@@ -111,34 +158,63 @@ promote_local_files() {
         if fuser -s "$local_file" 2>/dev/null; then continue; fi
 
         rel_path="${local_file#$local_dir/}"
-        final_dest="$shared_dir/$rel_path"
-        final_dest_dir=$(dirname "$final_dest")
+        base_name=$(basename "$rel_path")
         
+        # Check if this file already exists ANYWHERE in the shared category folder
+        shared_match=$(find "$shared_dir" -type f -name "$base_name" | head -n 1)
+
+        if [ -n "$shared_match" ] && [ -f "$shared_match" ]; then
+            true_rel_path="${shared_match#$shared_dir/}"
+            local_size="$s2"
+            shared_size=$(stat -c%s "$shared_match")
+
+            if [ "$shared_size" -eq 0 ] && [ "$local_size" -gt 0 ]; then
+                log "CORRUPTION: Overwriting 0-byte shared model '$true_rel_path'."
+                final_dest="$shared_match"
+            elif [ "$local_size" -eq "$shared_size" ]; then
+                rm -f "$local_file"
+                mkdir -p "$(dirname "$local_dir/$true_rel_path")"
+                ln -sf "$shared_match" "$local_dir/$true_rel_path"
+                
+                if [ "$rel_path" != "$true_rel_path" ]; then
+                    ln -sf "$shared_match" "$local_file"
+                fi
+                
+                local entry="$cat/$true_rel_path"
+                if grep -qFx "$entry" "$HIDDEN_FILE" 2>/dev/null; then
+                    sed -i "\|^${entry}$|d" "$HIDDEN_FILE"
+                    log "Unhidden model (re-downloaded exact match): $entry"
+                fi
+                continue
+            else
+                # Discard local duplicate to protect the shared file from overwrites
+                log "CONFLICT: Shared model '$true_rel_path' already exists with a different size ($shared_size vs $local_size). Discarding local duplicate to prevent overwrites."
+                rm -f "$local_file"
+                mkdir -p "$(dirname "$local_dir/$true_rel_path")"
+                ln -sf "$shared_match" "$local_dir/$true_rel_path"
+                
+                if [ "$rel_path" != "$true_rel_path" ]; then
+                    ln -sf "$shared_match" "$local_file"
+                fi
+                
+                local entry="$cat/$true_rel_path"
+                if grep -qFx "$entry" "$HIDDEN_FILE" 2>/dev/null; then
+                    sed -i "\|^${entry}$|d" "$HIDDEN_FILE"
+                    log "Unhidden model (re-downloaded conflict): $entry"
+                fi
+                continue
+            fi
+        else
+            final_dest="$shared_dir/$rel_path"
+            log "Publishing new model: $rel_path"
+        fi
+        
+        final_dest_dir=$(dirname "$final_dest")
         if [ ! -d "$final_dest_dir" ]; then
             mkdir -p "$final_dest_dir"; chmod 777 "$final_dest_dir"
         fi
 
         staging_file="$STAGING_DIR/${rel_path//\//_}_$(date +%s)_$RANDOM"
-
-        if [ -f "$final_dest" ]; then
-            local_size="$s2"
-            shared_size=$(stat -c%s "$final_dest")
-
-            if [ "$shared_size" -eq 0 ] && [ "$local_size" -gt 0 ]; then
-                log "CORRUPTION: Overwriting 0-byte shared model '$rel_path'."
-            elif [ "$local_size" -eq "$shared_size" ]; then
-                rm -f "$local_file"
-                ln -sf "$final_dest" "$local_file"
-                local entry="$cat/$rel_path"
-                if grep -qFx "$entry" "$HIDDEN_FILE" 2>/dev/null; then
-                    sed -i "\|^${entry}$|d" "$HIDDEN_FILE"
-                    log "Unhidden model (re-downloaded): $entry"
-                fi
-                continue
-            fi
-        else
-            log "Publishing new model: $rel_path"
-        fi
 
         if cp "$local_file" "$staging_file"; then
             chmod 666 "$staging_file"
@@ -241,6 +317,7 @@ if [ "$1" == "watch" ]; then
         fi
 
         for cat in "${CATEGORIES[@]}"; do
+            intercept_downloads "$cat"
             detect_deletions "$cat"
             promote_local_files "$cat"
             sync_shared_files "$cat"

@@ -1,0 +1,94 @@
+services:
+  # === SWARM WORKER IMAGE BUILDER ===
+  swarmui-image-builder:
+    build:
+      context: .
+      dockerfile: launchtools/StandardDockerfile.docker
+      args:
+        UID: ${HOST_UID:-1000}
+    image: swarmui_worker_image:latest
+    container_name: swarmui-image-builder
+    entrypoint: /bin/bash
+    command: -c "echo 'Worker image built/updated successfully.' && exit 0"
+    # networks:
+    #   - internal
+
+  # === SWARM MANAGER ===
+  swarm-manager:
+    build:
+      context: ./manager
+    container_name: swarm-manager
+    restart: unless-stopped
+    networks:
+      - internal
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/SwarmUI_Root
+    environment:
+      - HOST_UID=${HOST_UID:-1000}
+      - HOST_GID=${HOST_GID:-1000}
+      - NETWORK_NAME=swarmui_internal
+      - HOST_PROJECT_ROOT=${PWD}
+      - GPU_COUNT=${GPU_COUNT:-1}
+      - SWARM_UPDATE_MODE=${SWARM_UPDATE_MODE:-image}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      swarmui-image-builder:
+        condition: service_completed_successfully
+
+  # === OAUTH2 PROXY ===
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0
+    container_name: oauth2-proxy
+    restart: unless-stopped
+    networks:
+      - internal
+    command:
+      - --http-address=0.0.0.0:4180
+      - --provider=gitlab
+      - --client-id=${OAUTH2_PROXY_WORKER1_CLIENT_ID}
+      - --client-secret=${OAUTH2_PROXY_WORKER1_CLIENT_SECRET}
+      - --cookie-secret=${OAUTH2_COOKIE_SECRET}
+      # REPLACE <YOUR_DOMAIN> with your actual domain name
+      - --redirect-url=https://<YOUR_DOMAIN>/oauth2/callback
+      # REPLACE <YOUR_EMAIL_DOMAIN> with your organization's email domain (e.g., example.com)
+      - --email-domain=<YOUR_EMAIL_DOMAIN>
+      - --upstream=http://swarm-manager:8000
+      - --oidc-issuer-url=${OAUTH2_PROXY_OIDC_ISSUER_URL}
+      - --set-xauthrequest=true
+      - --pass-access-token=true
+      - --reverse-proxy=true
+      - --upstream-timeout=3600s
+      - --flush-interval=100ms
+      - --proxy-websockets=true
+    expose:
+      - "4180"
+    # volumes:
+    #   - ./oauth2-proxy-cfg:/cfg
+
+  # === CADDY ===
+  caddy:
+    image: caddy:latest
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+    depends_on:
+      - oauth2-proxy
+
+networks:
+  internal:
+    driver: bridge
+    name: swarmui_internal
+
+volumes:
+  caddy_data:
+  caddy_config:
