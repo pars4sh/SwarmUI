@@ -132,7 +132,7 @@ This project is in **Beta** status. This means for most tasks, Swarm has excelle
 
 Beginner users will love Swarm's primary Generate tab interface, making it easy to generate anything with a variety of powerful features. Advanced users may favor the Comfy Workflow tab to get the unrestricted raw graph, but will still have reason to come back to the Generate tab for convenience features (image editor, auto-workflow-generation, etc) and powertools (eg Grid Generator).
 
-Those interested in helping push Swarm from Beta to a Full ready-for-anything perfected Release status are welcome to submit PRs (read the [Contributing](https://www.google.com/search?q=/CONTRIBUTING.md) document first), and you can contact us here on GitHub or on [Discord](https://discord.gg/q2y38cqjNw). I highly recommend reaching out to ask about plans for a feature before PRing it. There may already be specific plans or even a work in progress.
+Those interested in helping push Swarm from Beta to a Full ready-for-anything perfected Release status are welcome to submit PRs (read the [Contributing](/CONTRIBUTING.md) document first), and you can contact us here on GitHub or on [Discord](https://discord.gg/q2y38cqjNw). I highly recommend reaching out to ask about plans for a feature before PRing it. There may already be specific plans or even a work in progress.
 
 Key feature targets not yet implemented:
 
@@ -240,7 +240,7 @@ Note: if you're on Windows 10, you may need to manually install [git](https://gi
 
   * `./launch-linux.sh`
 
-  * or if running on a headless server, `./launch-linux.sh --launch_mode none --host 0.0.0.0` and/or swap host for [cloudflared](https://www.google.com/search?q=/docs/Advanced%2520Usage.md)
+  * or if running on a headless server, `./launch-linux.sh --launch_mode none --host 0.0.0.0` and/or swap host for [cloudflared](/docs/Advanced%20Usage.md)
 
 * open `http://localhost:7801/Install` (if it doesn't launch itself)
 
@@ -280,17 +280,17 @@ Note: if you're on Windows 10, you may need to manually install [git](https://gi
 
 # Installing With Docker
 
-See [Docs/Docker.md](https://www.google.com/search?q=/docs/Docker.md) for detailed instructions on using SwarmUI in Docker.
+See [Docs/Docker.md](/docs/Docker.md) for detailed instructions on using SwarmUI in Docker.
 
 # Documentation
 
-See [the documentation folder](https://www.google.com/search?q=/docs/README.md).
+See [the documentation folder](/docs/README.md).
 
 # Motivations
 
 The "Swarm" name is in reference to the original key function of the UI: enabling a 'swarm' of GPUs to all generate images for the same user at once (especially for large grid generations). This is just the feature that inspired the name and not the end all of what Swarm is.
 
-See [the motivations document](https://www.google.com/search?q=/docs/Motivations.md) for motivations on technical choices.
+See [the motivations document](/docs/Motivations.md) for motivations on technical choices.
 
 # Legal
 
